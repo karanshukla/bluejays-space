@@ -24,8 +24,8 @@
     ]
   },
   "dependencies": {
-    "@astrojs/node": "^11.1.14",
-    "@astrojs/rss": "^4.0.19",
+    "@astrojs/node": "^11.1.15",
+    "@astrojs/rss": "^4.0.20",
     "@astrojs/svelte": "^9.1.6",
     "@aws-sdk/client-s3": "^3.1178.0",
     "@fontsource/fraunces": "^5.3.0",
@@ -33,7 +33,7 @@
     "@fontsource/newsreader": "^5.3.0",
     "@fontsource/space-mono": "^5.3.0",
     "@resvg/resvg-js": "^2.6.2",
-    "astro": "^7.4.13",
+    "astro": "^7.4.14",
     "jose": "^6.2.18",
     "pg": "^8.23.1",
     "satori": "^0.63.2",
