@@ -27,7 +27,7 @@
     "@astrojs/node": "^11.2.0",
     "@astrojs/rss": "^4.0.20",
     "@astrojs/svelte": "^9.1.7",
-    "@aws-sdk/client-s3": "^3.1184.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@fontsource/fraunces": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/newsreader": "^5.3.0",
