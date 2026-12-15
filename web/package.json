@@ -52,6 +52,7 @@
   },
   "overrides": {
     "fflate": "^0.7.5",
-    "smol-toml": "^1.8.0"
+    "smol-toml": "^1.8.0",
+    "css-what": "^8.1.0"
   }
 }
