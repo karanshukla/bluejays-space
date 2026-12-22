@@ -4,7 +4,7 @@ Repo orientation for any coding agent working here (Claude Code, GLM, or otherwi
 
 ## What this is
 
-`bluejays.space` — a parody headline site for Blue Jays fans (FAX Sports style), plus free Bluesky custom-domain handles at `@username.bluejays.space`. Three services: `handles/` (Go), `web/` (Astro SSR), `classify/` (Node cron job), plus Postgres and MinIO.
+`bluejays.space` — a parody headline site for Blue Jays fans (FAX Sports style), plus free Bluesky custom-domain handles at `@username.bluejays.space`. Four services: `web/` (Astro SSR), `handles/` (Go), and two cron jobs that run once and exit, `classify/` (Node) and `notify/` (Go), plus Postgres and MinIO.
 
 **Read [`SPEC.md`](./SPEC.md) before making product decisions.** It's the canonical spec — what to build and why, including the safety-critical rules (parody labeling philosophy, no AI-generated player images). `README.md` and `docs/*.md` reference it as "the spec"; they are not a substitute for reading it.
 
@@ -12,7 +12,7 @@ Repo orientation for any coding agent working here (Claude Code, GLM, or otherwi
 
 ## Hard rules
 
-**Never generate or use AI-generated images of players.** Only real, sourced photos (MLB/team editorial-use, Wikimedia Commons public domain/CC, or screenshots of the actual post being riffed on). It is the project's biggest risk reduction (`SPEC.md`), so it holds for mockups and placeholders too. `classify/assets/demo.jpg` is a real stock photo.
+**Never generate or use AI-generated images of players.** Only real, sourced photos (MLB/team editorial-use, Wikimedia Commons public domain/CC, or screenshots of the actual post being riffed on). It is the project's biggest risk reduction (`SPEC.md`), so it holds for mockups and placeholders too.
 
 **No autonomous publishing.** Every headline is a `draft` row until a human flips it to `published` via `/admin`. Don't build a path that skips that gate, even for testing convenience.
 
@@ -22,13 +22,14 @@ Run the app through the Docker stack. `web` needs Postgres at request time and 5
 
 ```bash
 cp .env.example .env
-docker compose up -d              # db + minio + web
+docker compose up -d              # db + minio + web + handles
 docker compose run --rm classify  # one-shot draft-classification run
+docker compose run --rm notify    # one-shot email if drafts are waiting
 ```
 
 Gotcha: `docker compose up -d web` reuses the anonymous `/app/node_modules` volume across recreations, so a stale install can persist after a `package.json`/lockfile change (symptom: `astro build` failing to resolve a dependency that's definitely in the lockfile). Recreate with `docker compose up -d web --renew-anon-volumes --build` to force a fresh install when that happens. To inspect a running service: `docker compose exec web sh`.
 
-See `README.md` for the full command/URL table, and `handles/README.md` for the Go service (built/run standalone, not part of `docker compose up` — but if you need to run its `go` gates locally and Go isn't installed on the host, run them in the `golang:1.26-alpine` image the Dockerfile already targets: `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd)/handles:/app" -w /app golang:1.26-alpine sh -c "go vet ./... && go test ./... && go build ./..."`).
+See `README.md` for the full command/URL table. If Go isn't installed on the host, run a Go service's gates in the image its Dockerfile builds from, for example `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd)/handles:/app" -w /app golang:1.27-alpine sh -c "go vet ./... && go test ./... && go build ./..."`.
 
 ## Quality gates
 
@@ -37,11 +38,12 @@ Work is done when these pass:
 ```bash
 npm --prefix web run lint && npm --prefix web run typecheck && npm --prefix web test && npm --prefix web run build
 npm --prefix classify run lint && npm --prefix classify test
-cd handles && go vet ./... && go test ./... && go build ./...
+(cd handles && gofmt -l . && go vet ./... && go test ./... && go build ./...)
+(cd notify && gofmt -l . && go vet ./... && go test ./... && go build ./...)
 npm run format:check   # root — Prettier across the whole repo
 ```
 
-All of the above run in CI (`.github/workflows/ci.yml`) on every push/PR, plus a `docker-build` job that builds all three services' production Dockerfiles, which catches a stale lockfile or a missing install step that otherwise only fails at deploy time.
+All of the above run in CI (`.github/workflows/ci.yml`) on every push/PR, where any file `gofmt -l` lists is a failure, plus a `docker-build` job that builds all four services' production Dockerfiles, which catches a stale lockfile or a missing install step that otherwise only fails at deploy time.
 
 ## Conventions
 
@@ -50,8 +52,8 @@ All of the above run in CI (`.github/workflows/ci.yml`) on every push/PR, plus a
 - **Typechecking**: `astro check` for `web` (not raw `tsc`) — it understands `.astro` files, plain `tsc` doesn't.
 - **DB access**: plain `pg` (node-postgres), no ORM. Don't introduce one for two tables.
 - **Package management**: `web/` and `classify/` keep independent `package-lock.json` files, deliberately not npm workspaces — each service's Dockerfile does its own isolated `npm ci`. Don't merge them into a monorepo workspace; it breaks that isolation for no benefit at this size.
-- **Object storage**: self-hosted MinIO (S3-compatible), not Cloudflare R2, despite what an older version of the spec said — see `README.md` → Production (Railway) for why.
-- **Dockerfiles**: `web/Dockerfile` has a `builder` stage (full devDependencies, used by `docker-compose.yml` for local dev) and a `runtime` stage (clean `--omit=dev` install, used by Railway/production with no explicit `--target`). If you touch dependencies, verify both paths still work — this exact split was added after a naive `npm prune` broke local dev by stripping devDependencies the dev-compose workflow still needed.
+- **Object storage**: self-hosted MinIO (S3-compatible), not Cloudflare R2 — see `README.md` → Production (Railway) for why.
+- **Dockerfiles**: `web/Dockerfile` has a `builder` stage (full devDependencies, used by `docker-compose.yml` for local dev) and a `runtime` stage (clean `--omit=dev` install, used by Railway/production with no explicit `--target`). If you touch dependencies, verify both paths still work: pruning devDependencies in the shared stage breaks the dev compose, which needs them.
 
 ## Code comments
 
