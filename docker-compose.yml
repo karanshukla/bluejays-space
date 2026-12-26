@@ -8,8 +8,8 @@ services:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-bluejays}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-bluejays-dev-only}
     ports:
-      - '9000:9000' # S3 API
-      - '9001:9001' # web console
+      - '127.0.0.1:9000:9000' # S3 API
+      - '127.0.0.1:9001:9001' # web console
     volumes:
       - miniodata:/data
     healthcheck:
@@ -25,7 +25,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bluejays}
       POSTGRES_DB: ${POSTGRES_DB:-bluejays}
     ports:
-      - '5432:5432'
+      - '127.0.0.1:5432:5432'
     volumes:
       # Auto-loads on first volume init only.
       - ./web/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro,Z
@@ -44,7 +44,7 @@ services:
       # `runtime` stage (used by Railway) strips them via --omit=dev.
       target: builder
     ports:
-      - '4321:4321'
+      - '127.0.0.1:4321:4321'
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-bluejays}:${POSTGRES_PASSWORD:-bluejays}@db:5432/${POSTGRES_DB:-bluejays}
       S3_ENDPOINT: http://minio:9000
@@ -102,7 +102,7 @@ services:
     # changes:  docker compose up -d handles --build
     build: ./handles
     ports:
-      - '8080:8080'
+      - '127.0.0.1:8080:8080'
     environment:
       # Locally the wildcard subdomains don't resolve, so the DID route can't
       # be exercised end to end; this keeps the rendered page matching prod.

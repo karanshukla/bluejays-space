@@ -21,7 +21,7 @@ to `/admin`.
 | `SMTP2GO_USERNAME` | yes | — | SMTP2GO SMTP username |
 | `SMTP2GO_KEY` | yes | — | SMTP2GO SMTP password / API key |
 | `SMTP2GO_HOST` | no | `mail.smtp2go.com` | SMTP host |
-| `SMTP2GO_PORT` | no | `587` | SMTP port (STARTTLS; `smtp.SendMail` auto-upgrades) |
+| `SMTP2GO_PORT` | no | `587` | SMTP port. The server must offer STARTTLS with TLS 1.2 or newer, or the run fails without sending |
 | `NOTIFY_FROM` | no | `bluejays.space <noreply@bluejays.space>` | Sender — must be a SMTP2GO-verified sender domain/address |
 | `SITE_URL` | no | `https://bluejays.space` | Builds the `/admin` link (reuses `web`'s var) |
 

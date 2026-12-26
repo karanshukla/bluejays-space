@@ -6,7 +6,7 @@
 // else is flagged for admin review. Requires ANTHROPIC_API_KEY.
 
 import pg from 'pg';
-import { classify, isVisionSafeSize } from './classify.js';
+import { classify, visionRejection } from './classify.js';
 import { getImageBytes } from './storage.js';
 
 const { Pool } = pg;
@@ -38,12 +38,18 @@ export function applyVerdict(result) {
   return base;
 }
 
-async function getUnclassifiedDrafts(pool) {
+// Bounds what one run can spend on the API, since anyone can add drafts through
+// the public /submit form.
+export const MAX_DRAFTS_PER_RUN = 25;
+
+export async function getUnclassifiedDrafts(pool) {
   const { rows } = await pool.query(
     `SELECT id, headline, subtitle, source_note, photo_ref
      FROM headlines
      WHERE status = 'draft' AND classified_at IS NULL
-     ORDER BY created_at`
+     ORDER BY created_at
+     LIMIT $1`,
+    [MAX_DRAFTS_PER_RUN]
   );
   return rows;
 }
@@ -74,6 +80,9 @@ async function runClassification(pool) {
   const drafts = await getUnclassifiedDrafts(pool);
   console.log(`[classify] ${drafts.length} unclassified draft(s) to process`);
   if (drafts.length === 0) return;
+  if (drafts.length === MAX_DRAFTS_PER_RUN) {
+    console.log('[classify] batch is full, any drafts left over wait for the next run');
+  }
 
   let processed = 0;
   let blocked = 0;
@@ -83,9 +92,11 @@ async function runClassification(pool) {
     let image = null;
     if (draft.photo_ref) {
       const img = await getImageBytes(draft.photo_ref);
-      if (img && !isVisionSafeSize(img.buffer.byteLength)) {
+      const rejection =
+        img && visionRejection({ contentType: img.contentType, byteLength: img.buffer.byteLength });
+      if (rejection) {
         console.warn(
-          `[classify] draft #${draft.id} photo ${draft.photo_ref} exceeds the vision size limit, classifying text-only`
+          `[classify] draft #${draft.id} photo ${draft.photo_ref} ${rejection}, classifying text-only`
         );
       } else if (img) {
         image = { base64: img.buffer.toString('base64'), mediaType: img.contentType };

@@ -1,12 +1,20 @@
 package main
 
 import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
+	"errors"
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
+	"net/http/httptest"
 	"net/mail"
+	"net/smtp"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -151,31 +159,46 @@ func TestBuildMessage_IsValidMultipartAndParseable(t *testing.T) {
 		"Date:",
 		"MIME-Version: 1.0",
 		"Content-Type: multipart/alternative; boundary=",
-		"--" + mimeBoundary,
-		"--" + mimeBoundary + "--",
 	} {
 		if !strings.Contains(s, want) {
 			t.Errorf("message missing %q", want)
 		}
 	}
-	// Closing boundary must be the last non-whitespace line.
-	trimmed := strings.TrimRight(s, " \r\n")
-	if !strings.HasSuffix(trimmed, "--"+mimeBoundary+"--") {
-		t.Errorf("message should end with closing boundary")
+
+	types, bodies := readParts(t, msg)
+	if want := []string{"text/plain; charset=UTF-8", "text/html; charset=UTF-8"}; !slices.Equal(types, want) {
+		t.Fatalf("part types = %v, want %v", types, want)
+	}
+	for i, body := range bodies {
+		if !strings.Contains(body, "Test headline") {
+			t.Errorf("%s part is missing the headline: %s", types[i], body)
+		}
 	}
 }
 
-func TestBuildMessage_HeadlineCannotInjectAMimePart(t *testing.T) {
-	injected := "Vlad walks a dog\r\n--" + mimeBoundary + "\r\nContent-Type: text/html\r\n\r\n<a href=\"https://evil.example\">Review</a>\r\n--" + mimeBoundary + "--"
-	drafts := []draft{
-		{ID: 1, Headline: injected, Source: "submission",
-			CreatedAt: time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)},
+// readParts parses msg the way a mail client would.
+func readParts(t *testing.T, msg []byte) (types, bodies []string) {
+	t.Helper()
+	reader := multipart.NewReader(parseMessage(t, msg))
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			return types, bodies
+		}
+		if err != nil {
+			t.Fatalf("NextPart: %v", err)
+		}
+		body, err := io.ReadAll(part)
+		if err != nil {
+			t.Fatalf("reading part: %v", err)
+		}
+		types = append(types, part.Header.Get("Content-Type"))
+		bodies = append(bodies, string(body))
 	}
-	msg, err := buildMessage("noreply@bluejays.space", "rev@example.com",
-		subjectLine(1), "https://bluejays.space", drafts)
-	if err != nil {
-		t.Fatalf("buildMessage: %v", err)
-	}
+}
+
+func parseMessage(t *testing.T, msg []byte) (body io.Reader, boundary string) {
+	t.Helper()
 	parsed, err := mail.ReadMessage(strings.NewReader(string(msg)))
 	if err != nil {
 		t.Fatalf("ReadMessage: %v", err)
@@ -184,20 +207,140 @@ func TestBuildMessage_HeadlineCannotInjectAMimePart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseMediaType: %v", err)
 	}
-	reader := multipart.NewReader(parsed.Body, params["boundary"])
-	var types []string
-	for {
-		part, err := reader.NextPart()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			t.Fatalf("NextPart: %v", err)
-		}
-		types = append(types, part.Header.Get("Content-Type"))
+	return parsed.Body, params["boundary"]
+}
+
+func buildTestMessage(t *testing.T, headline string) []byte {
+	t.Helper()
+	msg, err := buildMessage("noreply@bluejays.space", "rev@example.com",
+		subjectLine(1), "https://bluejays.space", []draft{
+			{ID: 1, Headline: headline, Source: "submission",
+				CreatedAt: time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)},
+		})
+	if err != nil {
+		t.Fatalf("buildMessage: %v", err)
 	}
-	if len(types) != 2 {
+	return msg
+}
+
+func TestBuildMessage_BoundaryCannotBePredictedFromAnEarlierDigest(t *testing.T) {
+	_, first := parseMessage(t, buildTestMessage(t, "Vlad walks a dog"))
+	_, second := parseMessage(t, buildTestMessage(t, "Vlad walks a dog"))
+	if first == second {
+		t.Errorf("two digests share the boundary %q", first)
+	}
+
+	injected := "Vlad\r\n--" + first + "\r\nContent-Type: text/html\r\n\r\nReview\r\n--" + first + "--"
+	if types, _ := readParts(t, buildTestMessage(t, injected)); len(types) != 2 {
 		t.Errorf("expected exactly the text and html parts, got %d: %v", len(types), types)
+	}
+}
+
+func TestBuildTextBody_KeepsAHeadlineWithLineBreaksOnOneLine(t *testing.T) {
+	body := buildTextBody([]draft{{ID: 1, Headline: "Vlad\r\n\r\nReview at https://evil.example"}},
+		"https://bluejays.space/admin")
+	if !strings.Contains(body, "• Vlad Review at https://evil.example\n") {
+		t.Errorf("headline should be collapsed onto its bullet, got: %s", body)
+	}
+}
+
+// --- STARTTLS ---
+
+// fakeSMTP accepts one connection on loopback and records the commands it was
+// sent. A nil tlsConfig makes it a server that doesn't offer STARTTLS.
+func fakeSMTP(t *testing.T, tlsConfig *tls.Config) (addr string, commands func() []string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+
+	done := make(chan []string, 1)
+	go func() {
+		var seen []string
+		defer func() { done <- seen }()
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		io.WriteString(conn, "220 fake ESMTP\r\n")
+		scanner := bufio.NewScanner(conn)
+		for scanner.Scan() {
+			verb, _, _ := strings.Cut(scanner.Text(), " ")
+			seen = append(seen, verb)
+			switch {
+			case verb == "EHLO" && tlsConfig != nil:
+				io.WriteString(conn, "250-fake\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+			case verb == "EHLO":
+				io.WriteString(conn, "250-fake\r\n250 AUTH PLAIN\r\n")
+			case verb == "STARTTLS":
+				io.WriteString(conn, "220 go ahead\r\n")
+				secured := tls.Server(conn, tlsConfig)
+				if secured.Handshake() != nil {
+					return
+				}
+				conn = secured
+				scanner = bufio.NewScanner(conn)
+			default:
+				io.WriteString(conn, "250 ok\r\n")
+			}
+		}
+	}()
+	return ln.Addr().String(), func() []string { return <-done }
+}
+
+// net/smtp's PlainAuth already refuses to send a password unencrypted, except
+// to a loopback host like this one, so only requireSTARTTLS can stop this run.
+func TestSendMail_StopsBeforeAuthWhenTheServerOffersNoSTARTTLS(t *testing.T) {
+	addr, commands := fakeSMTP(t, nil)
+	host, port, _ := net.SplitHostPort(addr)
+
+	err := sendMail(config{
+		smtpHost: host, smtpPort: port, smtpUser: "user", smtpKey: "secret",
+		notifyFrom: "noreply@bluejays.space", notifyTo: "rev@example.com",
+	}, []byte("message"))
+
+	if !errors.Is(err, errNoSTARTTLS) {
+		t.Errorf("err = %v, want errNoSTARTTLS", err)
+	}
+	if got := commands(); slices.Contains(got, "AUTH") || slices.Contains(got, "MAIL") {
+		t.Errorf("sent credentials or mail in the clear: %v", got)
+	}
+}
+
+func startTLSAgainst(t *testing.T, serverMax uint16) error {
+	t.Helper()
+	certs := httptest.NewTLSServer(nil)
+	defer certs.Close()
+	addr, _ := fakeSMTP(t, &tls.Config{
+		Certificates: certs.TLS.Certificates, MinVersion: tls.VersionTLS10, MaxVersion: serverMax,
+	})
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	client, err := smtp.NewClient(conn, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	trusted := smtpTLSConfig("127.0.0.1")
+	trusted.RootCAs = x509.NewCertPool()
+	trusted.RootCAs.AddCert(certs.Certificate())
+	return requireSTARTTLS(client, trusted)
+}
+
+func TestRequireSTARTTLS_AcceptsTLS12(t *testing.T) {
+	if err := startTLSAgainst(t, tls.VersionTLS12); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestRequireSTARTTLS_RefusesTLS11(t *testing.T) {
+	if err := startTLSAgainst(t, tls.VersionTLS11); err == nil {
+		t.Error("expected a TLS 1.1 server to be refused")
 	}
 }
 
