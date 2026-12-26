@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -144,6 +145,10 @@ func main() {
 			http.Redirect(w, r, "/?error=invalid-handle", http.StatusSeeOther)
 			return
 		}
+		if isReservedHandle(handle) {
+			http.Redirect(w, r, "/?error=reserved-handle", http.StatusSeeOther)
+			return
+		}
 		if !isValidDID(did) {
 			http.Redirect(w, r, "/?error=invalid-did", http.StatusSeeOther)
 			return
@@ -229,6 +234,8 @@ func main() {
 			switch errCode {
 			case "handle-taken":
 				flash = `<div class="notice error">That handle is already taken. Please choose a different one.</div>`
+			case "reserved-handle":
+				flash = `<div class="notice error">That handle is reserved. Please choose a different one.</div>`
 			case "did-registered":
 				flash = `<div class="notice error">` + didRegisteredMsg + `</div>`
 			case "invalid-handle":
@@ -333,6 +340,31 @@ func isValidHandle(s string) bool {
 		}
 	}
 	return s[0] != '-' && s[len(s)-1] != '-'
+}
+
+// reservedHandles are names the public form won't request: hostnames this
+// domain uses or is likely to need, the role addresses that certificate
+// authorities and mail providers trust, and names that would read as the site,
+// the team or Bluesky speaking. handles.json and add-handle.go don't consult
+// it, so a maintainer can still assign one by hand.
+var reservedHandles = map[string]bool{
+	"handles": true, "www": true, "api": true, "admin": true, "app": true,
+	"auth": true, "login": true, "cdn": true, "static": true, "status": true,
+	"dev": true, "staging": true,
+
+	"mail": true, "email": true, "smtp": true, "imap": true, "pop": true,
+	"mx": true, "ns1": true, "ns2": true, "autoconfig": true, "autodiscover": true,
+
+	"abuse": true, "administrator": true, "hostmaster": true, "noreply": true,
+	"no-reply": true, "postmaster": true, "root": true, "security": true,
+	"support": true, "webmaster": true,
+
+	"official": true, "bluejays": true, "torontobluejays": true, "mlb": true,
+	"bluesky": true, "bsky": true, "atproto": true, "moderator": true, "mod": true,
+}
+
+func isReservedHandle(handle string) bool {
+	return reservedHandles[handle]
 }
 
 // didPattern accepts the two DID methods Bluesky supports: did:plc with its
@@ -483,6 +515,18 @@ type ghRef struct {
 	} `json:"object"`
 }
 
+const githubTimeout = 15 * time.Second
+
+var githubClient = &http.Client{Timeout: githubTimeout}
+
+// The largest response read here is handles.json from the contents API, which
+// GitHub only inlines up to 1 MB, or about 1.4 MB once base64-encoded.
+const maxGitHubResponseBytes = 2 << 20
+
+func decodeGitHubJSON(body io.Reader, v any) error {
+	return json.NewDecoder(io.LimitReader(body, maxGitHubResponseBytes)).Decode(v)
+}
+
 func ghRequest(token, method, url string, body interface{}) (*http.Response, error) {
 	var b []byte
 	if body != nil {
@@ -500,7 +544,7 @@ func ghRequest(token, method, url string, body interface{}) (*http.Response, err
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	return http.DefaultClient.Do(req)
+	return githubClient.Do(req)
 }
 
 func createHandlePR(token, repo, handle, did, baseDomain string) (string, error) {
@@ -515,7 +559,7 @@ func createHandlePR(token, repo, handle, did, baseDomain string) (string, error)
 		return "", fmt.Errorf("get file: status %d", resp.StatusCode)
 	}
 	var fc ghFileContent
-	if err := json.NewDecoder(resp.Body).Decode(&fc); err != nil {
+	if err := decodeGitHubJSON(resp.Body, &fc); err != nil {
 		return "", fmt.Errorf("decode file: %w", err)
 	}
 
@@ -549,7 +593,7 @@ func createHandlePR(token, repo, handle, did, baseDomain string) (string, error)
 		return "", fmt.Errorf("get main ref: status %d", resp2.StatusCode)
 	}
 	var mainRef ghRef
-	if err := json.NewDecoder(resp2.Body).Decode(&mainRef); err != nil {
+	if err := decodeGitHubJSON(resp2.Body, &mainRef); err != nil {
 		return "", fmt.Errorf("decode main ref: %w", err)
 	}
 
@@ -598,7 +642,7 @@ func createHandlePR(token, repo, handle, did, baseDomain string) (string, error)
 	var pr struct {
 		HTMLURL string `json:"html_url"`
 	}
-	if err := json.NewDecoder(resp5.Body).Decode(&pr); err != nil {
+	if err := decodeGitHubJSON(resp5.Body, &pr); err != nil {
 		return "", fmt.Errorf("decode PR: %w", err)
 	}
 	return pr.HTMLURL, nil

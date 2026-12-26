@@ -1,6 +1,28 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { configSummary, applyVerdict } from './index.js';
+import { configSummary, applyVerdict, getUnclassifiedDrafts, MAX_DRAFTS_PER_RUN } from './index.js';
+
+function poolWithDrafts(count) {
+  const drafts = Array.from({ length: count }, (_, i) => ({ id: i + 1 }));
+  return {
+    async query(sql, [limit]) {
+      assert.match(sql, /ORDER BY created_at\s+LIMIT \$1/);
+      return { rows: drafts.slice(0, limit) };
+    },
+  };
+}
+
+test('a run takes all 25 drafts when exactly 25 are waiting', async () => {
+  assert.equal(MAX_DRAFTS_PER_RUN, 25);
+  const drafts = await getUnclassifiedDrafts(poolWithDrafts(25));
+  assert.equal(drafts.length, 25);
+});
+
+test('a run leaves the 26th and newest draft for the next one', async () => {
+  const drafts = await getUnclassifiedDrafts(poolWithDrafts(26));
+  assert.equal(drafts.length, 25);
+  assert.equal(drafts.at(-1).id, 25);
+});
 
 test('configSummary defaults CLASSIFIER_MODEL to claude-haiku-5-5 when unset', () => {
   const previous = process.env.CLASSIFIER_MODEL;

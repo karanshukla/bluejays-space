@@ -12,6 +12,8 @@ Visit the homepage and fill in the form. You'll need your Bluesky DID — find i
 
 The form only adds new handles. A DID that already has one is refused, since the form can't confirm the submitter controls it; renames go through a manual PR (see below).
 
+The form also refuses names on the `reservedHandles` list in `main.go` (hostnames like `www` and `mail`, role addresses like `postmaster`, and official-sounding names like `bluejays`). A manual PR can still add one.
+
 ## Adding someone manually
 
 Edit `handles/handles.json` and open a PR. Once merged, Railway redeploys automatically.

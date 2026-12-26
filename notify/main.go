@@ -10,12 +10,15 @@ import (
 	"bytes"
 	"crypto/tls"
 	"database/sql"
+	"errors"
 	"fmt"
 	"html"
 	"log"
+	"mime/multipart"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -28,11 +31,6 @@ import (
 // DATA). net/smtp has no built-in timeout, so a stalled or firewalled server
 // would otherwise hang the cron run forever with nothing ever logged.
 const smtpTimeout = 20 * time.Second
-
-// mimeBoundary is fixed (not random) on purpose: RFC 2046 only requires it be
-// unlikely to appear in the body, and a constant value makes the generated
-// message deterministic and easy to assert against in tests.
-const mimeBoundary = "bluejays-notify-1739400000"
 
 type config struct {
 	databaseURL string
@@ -138,8 +136,8 @@ func subjectLine(n int) string {
 
 // oneLine collapses every run of whitespace, line breaks included, into a
 // single space. Headlines arrive from the public /submit form, and one carrying
-// a line break followed by the fixed mimeBoundary would otherwise start a MIME
-// part of the submitter's choosing in the admin's email.
+// line breaks could otherwise fake extra drafts or a review link in the
+// plain-text digest.
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
@@ -189,8 +187,17 @@ func buildMessage(from, to, subject, siteURL string, drafts []draft) ([]byte, er
 		return nil, fmt.Errorf("invalid NOTIFY_TO %q: %w", to, err)
 	}
 
-	text := buildTextBody(drafts, adminURL(siteURL))
-	htmlBody := buildHTMLBody(drafts, adminURL(siteURL))
+	var body bytes.Buffer
+	parts := multipart.NewWriter(&body)
+	if err := addPart(parts, "text/plain", buildTextBody(drafts, adminURL(siteURL))); err != nil {
+		return nil, fmt.Errorf("adding text part: %w", err)
+	}
+	if err := addPart(parts, "text/html", buildHTMLBody(drafts, adminURL(siteURL))); err != nil {
+		return nil, fmt.Errorf("adding html part: %w", err)
+	}
+	if err := parts.Close(); err != nil {
+		return nil, fmt.Errorf("closing multipart body: %w", err)
+	}
 
 	var msg bytes.Buffer
 	fmt.Fprintf(&msg, "From: %s\r\n", fromAddr.String())
@@ -198,20 +205,37 @@ func buildMessage(from, to, subject, siteURL string, drafts []draft) ([]byte, er
 	fmt.Fprintf(&msg, "Subject: %s\r\n", subject)
 	fmt.Fprintf(&msg, "Date: %s\r\n", time.Now().Format(time.RFC1123Z))
 	msg.WriteString("MIME-Version: 1.0\r\n")
-	fmt.Fprintf(&msg, "Content-Type: multipart/alternative; boundary=%q\r\n", mimeBoundary)
-	msg.WriteString("\r\n")
-	fmt.Fprintf(&msg, "--%s\r\n", mimeBoundary)
-	msg.WriteString("Content-Type: text/plain; charset=UTF-8\r\n")
-	msg.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-	msg.WriteString(text)
-	msg.WriteString("\r\n")
-	fmt.Fprintf(&msg, "--%s\r\n", mimeBoundary)
-	msg.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
-	msg.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-	msg.WriteString(htmlBody)
-	msg.WriteString("\r\n")
-	fmt.Fprintf(&msg, "--%s--\r\n", mimeBoundary)
+	fmt.Fprintf(&msg, "Content-Type: multipart/alternative; boundary=%q\r\n\r\n", parts.Boundary())
+	msg.Write(body.Bytes())
 	return msg.Bytes(), nil
+}
+
+func addPart(parts *multipart.Writer, mediaType, content string) error {
+	part, err := parts.CreatePart(textproto.MIMEHeader{
+		"Content-Type":              {mediaType + "; charset=UTF-8"},
+		"Content-Transfer-Encoding": {"8bit"},
+	})
+	if err != nil {
+		return err
+	}
+	_, err = part.Write([]byte(content))
+	return err
+}
+
+var errNoSTARTTLS = errors.New("smtp server does not offer STARTTLS, refusing to continue unencrypted")
+
+func smtpTLSConfig(host string) *tls.Config {
+	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+}
+
+func requireSTARTTLS(client *smtp.Client, config *tls.Config) error {
+	if offered, _ := client.Extension("STARTTLS"); !offered {
+		return errNoSTARTTLS
+	}
+	if err := client.StartTLS(config); err != nil {
+		return fmt.Errorf("smtp starttls: %w", err)
+	}
+	return nil
 }
 
 func sendMail(c config, msg []byte) error {
@@ -240,10 +264,8 @@ func sendMail(c config, msg []byte) error {
 	}
 	defer client.Close()
 
-	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(&tls.Config{ServerName: c.smtpHost}); err != nil {
-			return fmt.Errorf("smtp starttls: %w", err)
-		}
+	if err := requireSTARTTLS(client, smtpTLSConfig(c.smtpHost)); err != nil {
+		return err
 	}
 
 	auth := smtp.PlainAuth("", c.smtpUser, c.smtpKey, c.smtpHost)

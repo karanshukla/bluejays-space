@@ -35,6 +35,8 @@ docker compose down -v      # tear down + drop the Postgres/MinIO volumes
 | localhost:5432 | Postgres |
 | localhost:9000 | MinIO S3 API |
 
+These ports only listen on `127.0.0.1`. To open them from another machine, forward them over SSH, e.g. `ssh -L 4321:localhost:4321 <host>`.
+
 ## Quality & CI
 
 Tooling matches the pattern used across the author's other repos: [Prettier](https://prettier.io) for formatting (root-level config, covers `web/`, `classify/`, and `.astro` files via `prettier-plugin-astro`), [oxlint](https://oxc.rs/docs/guide/usage/linter) per Node service for fast linting, `astro check` for `web`'s type/template checking, and native test runners — [Vitest](https://vitest.dev) for `web` (a browser-adjacent SSR app), Node's built-in `node --test` for `classify` (a plain script, no need for a heavier runner), and Go's `testing` package for `handles`.

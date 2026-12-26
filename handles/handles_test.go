@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -129,6 +130,76 @@ func TestIsValidHandle(t *testing.T) {
 		if isValidHandle(h) {
 			t.Errorf("expected %q to be invalid", h)
 		}
+	}
+}
+
+// --- isReservedHandle() ---
+
+func TestIsReservedHandle_RefusesInfrastructureAndOfficialNames(t *testing.T) {
+	for _, h := range []string{"handles", "www", "mail", "postmaster", "bluejays", "bluesky"} {
+		if !isReservedHandle(h) {
+			t.Errorf("expected %q to be reserved", h)
+		}
+	}
+}
+
+func TestIsReservedHandle_AllowsRegisteredAndNearMissNames(t *testing.T) {
+	for _, h := range []string{"arankays", "bot", "admin1", "mail-carrier", "bluejaysfan"} {
+		if isReservedHandle(h) {
+			t.Errorf("expected %q to be allowed", h)
+		}
+	}
+}
+
+func TestReservedHandles_AreAllNamesTheFormWouldOtherwiseAccept(t *testing.T) {
+	for h := range reservedHandles {
+		if !isValidHandle(h) {
+			t.Errorf("%q can never match, isValidHandle refuses it first", h)
+		}
+	}
+}
+
+// --- GitHub client ---
+
+func TestGHRequest_GivesUpOnAStalledServer(t *testing.T) {
+	if githubClient.Timeout != githubTimeout {
+		t.Fatalf("production client timeout = %v, want %v", githubClient.Timeout, githubTimeout)
+	}
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	defer srv.Close()
+	defer close(release)
+
+	githubClient.Timeout = 50 * time.Millisecond
+	defer func() { githubClient.Timeout = githubTimeout }()
+
+	resp, err := ghRequest("token", "GET", srv.URL, nil)
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("expected a timeout from a server that never answers")
+	}
+}
+
+// ghFileJSON is a contents API response of exactly size bytes.
+func ghFileJSON(size int) string {
+	const head, tail = `{"content":"`, `"}`
+	return head + strings.Repeat("A", size-len(head)-len(tail)) + tail
+}
+
+func TestDecodeGitHubJSON_AcceptsAResponseAtTheLimit(t *testing.T) {
+	var fc ghFileContent
+	if err := decodeGitHubJSON(strings.NewReader(ghFileJSON(maxGitHubResponseBytes)), &fc); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if fc.Content == "" {
+		t.Error("expected the content to be decoded")
+	}
+}
+
+func TestDecodeGitHubJSON_RefusesAResponseOneByteOverTheLimit(t *testing.T) {
+	var fc ghFileContent
+	if err := decodeGitHubJSON(strings.NewReader(ghFileJSON(maxGitHubResponseBytes+1)), &fc); err == nil {
+		t.Error("expected an error for a response past the limit")
 	}
 }
 
