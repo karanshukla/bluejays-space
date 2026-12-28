@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.22.0",
-    "@aws-sdk/client-s3": "^3.1193.0",
+    "@aws-sdk/client-s3": "^3.1197.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {
